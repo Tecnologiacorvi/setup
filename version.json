@@ -1,6 +1,6 @@
 {
-  "version": "1.5.3",
-  "fecha": "2026-11-19",
-  "descripcion": "Bombillos fisicos LED Verde y Rojo con respuesta instantanea al clic (0 ms) y telemetria forense interna intacta",
+  "version": "1.5.4",
+  "fecha": "2026-12-01",
+  "descripcion": "CORVI Control de Asistencia v1.5.4: Bombillos LED 3 estados (Activo/En Pausa/Detenido), cronometro digital HH:MM:SS fluido, persistencia diaria cada 60s y compatibilidad Windows limpia",
   "min_version": "1.0.0"
 }

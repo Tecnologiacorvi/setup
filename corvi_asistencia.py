@@ -16,6 +16,7 @@ Plataformas compatibles: Linux (X11 / Linux Mint / Ubuntu) y Windows 10/11.
 """
 
 import os
+import shutil
 import base64
 import sys
 import time
@@ -32,7 +33,21 @@ from urllib.parse import parse_qs, urlparse
 try:
     from PIL import ImageGrab
 except ImportError:
-    print("[ERROR] Se requiere la librería 'Pillow' (PIL). Instálela con: pip install Pillow")
+    _err_msg = "Falta la libreria requerida 'Pillow' (PIL). Ejecute el instalador oficial de CORVI."
+    try:
+        _udir = os.path.expanduser("~/.corvi_asistencia")
+        os.makedirs(_udir, exist_ok=True)
+        with open(os.path.join(_udir, "ultimo_error_arranque.txt"), "w", encoding="utf-8") as _fe:
+            _fe.write(_err_msg)
+    except Exception:
+        pass
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(0, _err_msg, "CORVI Control de Asistencia", 0x10)
+        except Exception:
+            pass
+    print(f"[ERROR] {_err_msg}")
     sys.exit(1)
 
 # =============================================================================
@@ -141,6 +156,16 @@ CONFIG = cargar_config()
 # =============================================================================
 IS_WINDOWS = sys.platform.startswith("win")
 IS_LINUX = sys.platform.startswith("linux")
+
+def _subprocess_hidden_kwargs():
+    kwargs = {
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "stdin": subprocess.DEVNULL,
+    }
+    if IS_WINDOWS:
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    return kwargs
 
 _xlib = None
 _xss = None
@@ -614,8 +639,9 @@ def inspeccionar_actividad_segundo_plano():
 
         for f in recientes:
             try:
-                content = open(f, "rb").read()
-                perfil = f.split("/")[-3]  # Default, Profile 1, Profile 2, etc.
+                with open(f, "rb") as f_ses:
+                    content = f_ses.read()
+                perfil = os.path.basename(os.path.dirname(os.path.dirname(f))) or "Default"  # Default, Profile 1, Profile 2, etc.
 
                 matches = re.findall(rb"(?:[\x20-\x7e]\x00){4,}", content)
                 for m in matches:
@@ -800,30 +826,22 @@ def enviar_notificacion(titulo, mensaje):
         try:
             # En Windows usamos PowerShell 100% invisible con CREATE_NO_WINDOW y -WindowStyle Hidden
             # para garantizar 0% ventanas azules en pantalla
+            tit_safe = str(titulo).replace('"', "'")
+            msg_safe = str(mensaje).replace('"', "'")
             ps_script = f'''
             [void] [System.Reflection.Assembly]::LoadWithPartialName("System.Windows.Forms");
             $obj = New-Object System.Windows.Forms.NotifyIcon;
             $obj.Icon = [System.Drawing.SystemIcons]::Information;
-            $obj.BalloonTipTitle = "{titulo}";
-            $obj.BalloonTipText = "{mensaje}";
+            $obj.BalloonTipTitle = "{tit_safe}";
+            $obj.BalloonTipText = "{msg_safe}";
             $obj.Visible = $True;
             $obj.ShowBalloonTip(3000);
             Start-Sleep -Seconds 3;
             $obj.Dispose();
             '''
-            kwargs = {
-                "stdout": subprocess.DEVNULL,
-                "stderr": subprocess.DEVNULL,
-                "stdin": subprocess.DEVNULL
-            }
-            if hasattr(subprocess, "CREATE_NO_WINDOW"):
-                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-            else:
-                kwargs["creationflags"] = 0x08000000
-
             subprocess.Popen(
                 ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script],
-                **kwargs
+                **_subprocess_hidden_kwargs()
             )
         except Exception:
             pass
@@ -982,9 +1000,9 @@ Fecha: {fecha} | Horario: {inicio} a {fin}
             # -----------------------------------------------------------------
             with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=25) as s:
                 s.login("corvicontroldeasistencia@gmail.com", "ubxykzzkyjebvokk")
-                # Despacho técnico forense a tecnología
+                # Despacho técnico a tecnología
                 s.sendmail("corvicontroldeasistencia@gmail.com", ["tecnologia@corviconsultores.com"], msg_tec.as_string())
-                print("[CONTROL DE ASISTENCIA] 📧 Auditoría forense completa despachada a tecnologia@corviconsultores.com")
+                print("[CONTROL DE ASISTENCIA] 📧 Reporte de jornada despachado a tecnologia@corviconsultores.com")
 
             # Inyección forzada garantizada en la carpeta @tecnologia e INBOX vía IMAP
             # Evita depender de filtros manuales de Gmail o reglas de alias locales
@@ -1099,8 +1117,11 @@ class CorviAsistenciaEngine:
         self.ultima_notif_hora_ts = time.time()
         self.notificado_almuerzo_hoy = False
         self.notificado_fin_jornada_hoy = False
+        self.notificado_entrada_hoy = False
+        self.fecha_notif_entrada = None
+        self.fecha_cierre_centinela = None
+        self.ultimo_guardado_json_ts = time.time()
         self.lista_capturas = []
-        self.alertas = []
 
         self.ultima_captura_tiempo = 0
         self.ultimo_chequeo_tiempo = time.time()
@@ -1125,24 +1146,33 @@ class CorviAsistenciaEngine:
                 with open(json_path, "r", encoding="utf-8") as f_j:
                     data = json.load(f_j)
                 res = data.get("resumen", {})
-                if res.get("fecha") == hoy and int(res.get("segundos_totales", 0)) > 0:
-                    self.hora_inicio = res.get("hora_inicio")
-                    self.hora_fin = res.get("hora_fin")
-                    self.segundos_totales = int(res.get("segundos_totales", 0))
-                    self.segundos_efectivos = int(res.get("segundos_efectivos", 0))
-                    self.segundos_inactivos_afk = int(res.get("segundos_inactivos", 0))
-                    self.segundos_en_reunion = int(res.get("segundos_en_reunion", 0))
-                    self.segundos_musica_fondo = int(res.get("segundos_musica_fondo", 0))
-                    self.segundos_pausa = int(res.get("segundos_pausa", 0))
-                    self.segundos_con_internet = int(res.get("segundos_con_internet", 0))
-                    self.segundos_sin_internet = int(res.get("segundos_sin_internet", 0))
-                    self.distribucion_apps = data.get("distribucion_apps", {})
-                    self.distribucion_plataformas = data.get("distribucion_plataformas", {})
-                    self.distribucion_detallada = data.get("distribucion_detallada", {})
-                    self.distribucion_categorias = data.get("distribucion_categorias", {})
-                    self.alertas = data.get("alertas", [])
-                    self.lista_capturas = data.get("capturas", [])
-                    print(f"[RESTAURACIÓN] Estado previo de hoy {hoy} restaurado: {self.segundos_efectivos}s trabajados.")
+                fecha_cierre = data.get("fecha_cierre_centinela") or res.get("fecha_cierre_centinela")
+                if fecha_cierre == hoy:
+                    self.fecha_cierre_centinela = hoy
+                if res.get("fecha") == hoy:
+                    if data.get("notificado_entrada_hoy"):
+                        self.notificado_entrada_hoy = True
+                        self.fecha_notif_entrada = hoy
+                    if int(res.get("segundos_totales", 0)) > 0 or (res.get("hora_inicio") not in (None, "--:--:--")):
+                        self.hora_inicio = res.get("hora_inicio")
+                        self.hora_fin = res.get("hora_fin")
+                        self.segundos_totales = int(res.get("segundos_totales", 0))
+                        self.segundos_efectivos = int(res.get("segundos_efectivos", 0))
+                        self.segundos_inactivos_afk = int(res.get("segundos_inactivos", 0))
+                        self.segundos_en_reunion = int(res.get("segundos_en_reunion", 0))
+                        self.segundos_musica_fondo = int(res.get("segundos_musica_fondo", 0))
+                        self.segundos_pausa = int(res.get("segundos_pausa", 0))
+                        self.segundos_con_internet = int(res.get("segundos_con_internet", 0))
+                        self.segundos_sin_internet = int(res.get("segundos_sin_internet", 0))
+                        self.distribucion_apps = data.get("distribucion_apps", {})
+                        self.distribucion_plataformas = data.get("distribucion_plataformas", {})
+                        self.distribucion_detallada = data.get("distribucion_detallada", {})
+                        self.distribucion_categorias = data.get("distribucion_categorias", {})
+                        self.historial_cortes_internet = data.get("historial_cortes_internet", [])
+                        self.historial_musica_fondo = data.get("historial_musica_fondo", {})
+                        self.alertas = data.get("alertas", [])
+                        self.lista_capturas = data.get("capturas", [])
+                        print(f"[RESTAURACIÓN] Estado previo de hoy {hoy} restaurado: {self.segundos_efectivos}s trabajados.")
         except Exception as e_res:
             print(f"[ERROR Restauración Estado]: {e_res}")
 
@@ -1153,18 +1183,48 @@ class CorviAsistenciaEngine:
         os.makedirs(os.path.join(carpeta, "capturas"), exist_ok=True)
         return carpeta
 
-    def iniciar(self):
+    def guardar_estado_json(self):
+        carpeta_dia = self.get_carpeta_dia()
+        resumen = self.get_resumen_en_vivo()
+        json_path = os.path.join(carpeta_dia, "REPORTE_JORNADA.json")
+        json_tmp = json_path + ".tmp"
+        with self.lock:
+            data = {
+                "fecha_cierre_centinela": self.fecha_cierre_centinela,
+                "notificado_entrada_hoy": getattr(self, "notificado_entrada_hoy", False),
+                "resumen": resumen,
+                "distribucion_apps": dict(self.distribucion_apps),
+                "distribucion_plataformas": dict(self.distribucion_plataformas),
+                "distribucion_detallada": dict(self.distribucion_detallada),
+                "distribucion_categorias": dict(self.distribucion_categorias),
+                "historial_cortes_internet": list(self.historial_cortes_internet),
+                "historial_musica_fondo": dict(self.historial_musica_fondo),
+                "alertas": list(self.alertas),
+                "capturas": list(self.lista_capturas)
+            }
+        with open(json_tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=4, ensure_ascii=False)
+        os.replace(json_tmp, json_path)
+        return json_path, resumen, data
+
+    def iniciar(self, manual=True):
         with self.lock:
             if self.estado == "ACTIVO":
                 return {"status": "ok", "message": "Ya se encuentra en jornada activa."}
             
             ahora = datetime.datetime.now()
             hoy = datetime.date.today().isoformat()
+            if manual:
+                self.fecha_cierre_centinela = None
             if self.estado == "DETENIDO":
                 if getattr(self, "fecha_hoy", None) != hoy:
                     # Nuevo dia calendario: reinicio limpio
                     self.fecha_hoy = hoy
                     self.hora_inicio = ahora.strftime("%H:%M:%S")
+                    self.hora_fin = None
+                    self.fecha_cierre_centinela = None
+                    self.notificado_entrada_hoy = False
+                    self.fecha_notif_entrada = None
                     self.segundos_totales = 0
                     self.segundos_efectivos = 0
                     self.segundos_inactivos_afk = 0
@@ -1187,6 +1247,7 @@ class CorviAsistenciaEngine:
                     self.lista_capturas = []
                 else:
                     # Mismo dia calendario: CONSERVAR horas trabajadas acumuladas
+                    self.hora_fin = None
                     if not self.hora_inicio or self.hora_inicio == "--:--:--":
                         self.hora_inicio = ahora.strftime("%H:%M:%S")
             elif self.estado == "PAUSADO":
@@ -1199,23 +1260,41 @@ class CorviAsistenciaEngine:
             self.ultimo_chequeo_tiempo = time.time()
             self.ultima_captura_tiempo = time.time()
 
-        enviar_notificacion("Control de Asistencia", "Control de asistencia activado.")
-        threading.Thread(target=self.tomar_captura, args=("Inicio de Jornada",), daemon=True).start()
-
         # Despachar aviso formal de entrada a tecnologia (1 sola vez por dia)
         if not getattr(self, "notificado_entrada_hoy", False) or getattr(self, "fecha_notif_entrada", None) != self.fecha_hoy:
             self.notificado_entrada_hoy = True
             self.fecha_notif_entrada = self.fecha_hoy
             notificar_inicio_jornada_email(CONFIG.get("colaborador_nombre", "Colaborador"), CONFIG.get("colaborador_cargo", "Cargo"), self.hora_inicio, self.fecha_hoy)
 
+        try:
+            self.guardar_estado_json()
+        except Exception:
+            pass
+
+        enviar_notificacion("Control de Asistencia", "Control de asistencia activado.")
+        threading.Thread(target=self.tomar_captura, args=("Inicio de Jornada",), daemon=True).start()
+
         return {"status": "ok", "message": "Jornada iniciada con éxito."}
+
+    def _acumular_tramo_activo_locked(self):
+        if self.estado == "ACTIVO" and getattr(self, "ultimo_chequeo_tiempo", None):
+            tramo = max(0, int(time.time() - self.ultimo_chequeo_tiempo))
+            if tramo > 0:
+                self.segundos_totales += tramo
+                self.segundos_efectivos += tramo
+                self.ultimo_chequeo_tiempo += tramo
 
     def pausar(self):
         with self.lock:
             if self.estado != "ACTIVO":
                 return {"status": "error", "message": "No puede pausar si no está en jornada activa."}
+            self._acumular_tramo_activo_locked()
             self.estado = "PAUSADO"
             self.hora_pausa = datetime.datetime.now().strftime("%H:%M:%S")
+        try:
+            self.guardar_estado_json()
+        except Exception:
+            pass
         enviar_notificacion("Control de Asistencia", "Jornada en pausa.")
         return {"status": "ok", "message": "Jornada pausada (almuerzo o tiempo personal)."}
 
@@ -1223,8 +1302,10 @@ class CorviAsistenciaEngine:
         with self.lock:
             if self.estado == "DETENIDO":
                 return {"status": "error", "message": "La jornada ya está finalizada."}
+            self._acumular_tramo_activo_locked()
             self.estado = "DETENIDO"
             self.hora_fin = datetime.datetime.now().strftime("%H:%M:%S")
+            self.fecha_cierre_centinela = self.fecha_hoy
             if self.corte_internet_inicio:
                 fin_dt = datetime.datetime.now()
                 dur_seg = int((fin_dt - self.corte_internet_inicio).total_seconds())
@@ -1266,7 +1347,7 @@ class CorviAsistenciaEngine:
                 self.lista_capturas.append(item)
             return item
         except Exception as e:
-            print(f"[ERROR Captura]: {e}")
+            print(f"[ERROR Registro]: {e}")
             return None
 
     def _verificar_centinela_horario(self):
@@ -1278,6 +1359,9 @@ class CorviAsistenciaEngine:
         - Auto-cierre y despacho formal al llegar la hora de salida.
         """
         try:
+            if not CONFIG.get("registrado", False):
+                return
+
             ahora = datetime.datetime.now()
             dia_semana = ahora.weekday() # 0=Lunes, ..., 4=Viernes, 5=Sábado, 6=Domingo
             hora_actual = ahora.time()
@@ -1316,7 +1400,7 @@ class CorviAsistenciaEngine:
             if self.estado == "DETENIDO":
                 if h_inicio <= hora_actual < h_fin:
                     print(f"[CENTINELA] Auto-iniciando turno continuo para {CONFIG.get('colaborador_nombre')} a las {hora_actual.strftime('%H:%M:%S')}")
-                    self.iniciar()
+                    self.iniciar(manual=False)
                     enviar_notificacion("CORVI Asistencia", f"Jornada iniciada de corrido ({hora_actual.strftime('%H:%M')}).")
 
             # 2. AUTO-CIERRE OFICIAL AL CULMINAR LA JORNADA
@@ -1337,7 +1421,7 @@ class CorviAsistenciaEngine:
                 intervalo = CONFIG.get("intervalo_telemetria_seg", 10)
                 time.sleep(intervalo)
             except Exception as e_bucle:
-                print(f"[ERROR Bucle Telemetria]: {e_bucle}")
+                print(f"[ERROR Bucle Asistencia]: {e_bucle}")
                 time.sleep(2.0)
 
     def _iteracion_telemetria(self):
@@ -1377,7 +1461,8 @@ class CorviAsistenciaEngine:
             self.ultima_notif_hora_ts = ahora_ts
 
         delta = max(0, int(ahora_ts - self.ultimo_chequeo_tiempo))
-        self.ultimo_chequeo_tiempo = ahora_ts
+        if delta > 0:
+            self.ultimo_chequeo_tiempo += delta
 
         # Monitoreo de Red
         net_online, net_latency = check_internet_status()
@@ -1524,6 +1609,14 @@ class CorviAsistenciaEngine:
             self.ultima_captura_tiempo = ahora_ts
             self.tomar_captura(f"Periódica ({CONFIG.get('intervalo_captura_min', 5)} min)")
 
+        # Persistencia periódica cada 60 segundos para evitar pérdida de jornada ante cierres/apagones
+        if (ahora_ts - getattr(self, "ultimo_guardado_json_ts", 0)) >= 60:
+            self.ultimo_guardado_json_ts = ahora_ts
+            try:
+                self.guardar_estado_json()
+            except Exception as e_save:
+                print(f"[ERROR Persistencia]: {e_save}")
+
     def get_resumen_en_vivo(self):
         with self.lock:
             tot_net = self.segundos_con_internet + self.segundos_sin_internet
@@ -1569,21 +1662,7 @@ class CorviAsistenciaEngine:
 
     def generar_reporte_diario(self):
         carpeta_dia = self.get_carpeta_dia()
-        resumen = self.get_resumen_en_vivo()
-        
-        json_path = os.path.join(carpeta_dia, "REPORTE_JORNADA.json")
-        with open(json_path, "w", encoding="utf-8") as f:
-            data = {
-                "resumen": resumen,
-                "distribucion_apps": self.distribucion_apps,
-                "distribucion_plataformas": self.distribucion_plataformas,
-                "distribucion_detallada": self.distribucion_detallada,
-                "distribucion_categorias": self.distribucion_categorias,
-                "historial_cortes_internet": self.historial_cortes_internet,
-                "alertas": self.alertas,
-                "capturas": self.lista_capturas
-            }
-            json.dump(data, f, indent=4, ensure_ascii=False)
+        _, resumen, _ = self.guardar_estado_json()
 
         def seg_to_str(s):
             h = s // 3600
@@ -2133,7 +2212,7 @@ class CorviAsistenciaEngine:
 
         return html_path
 
-ENGINE = CorviAsistenciaEngine()
+ENGINE = None
 
 # =============================================================================
 # SERVIDOR WEB LOCAL Y DASHBOARDS (ONBOARDING + CONTROL DIARIO)
@@ -2315,7 +2394,7 @@ ONBOARDING_HTML = """<!DOCTYPE html>
                 </button>
             </form>
             <div class="footer-note">
-                Seguridad & Telemetría Corporativa • Ley 1581 de 2012 • CORVI CONSULTORES
+                CORVI Control de Asistencia — Registro de Jornada Laboral • Ley 1581 de 2012
             </div>
         </div>
     </div>
@@ -2404,7 +2483,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         .header {
             background: linear-gradient(135deg, var(--burgundy-deep) 0%, var(--burgundy-vivid) 100%);
             color: #ffffff;
-            padding: 16px 20px 14px 20px;
+            padding: 12px 18px 10px 18px;
             text-align: center;
             border-bottom: 2px solid rgba(212, 175, 55, 0.4);
             flex-shrink: 0;
@@ -2419,7 +2498,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         .header p {
             font-size: 11px;
             opacity: 0.85;
-            margin-bottom: 8px;
+            margin-bottom: 7px;
         }
         .header-meta {
             display: flex;
@@ -2452,33 +2531,37 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         
         .status-bar {
             background: #f8fafc;
-            padding: 12px 20px;
+            padding: 10px 14px;
             border-bottom: 1px solid #e2e8f0;
             display: flex;
             align-items: center;
             justify-content: space-between;
+            gap: 8px;
             flex-shrink: 0;
         }
         .badge {
-            font-size: 11.5px;
+            font-size: 11px;
             font-weight: 700;
-            padding: 5px 12px;
-            border-radius: 20px;
+            padding: 4px 10px;
+            border-radius: 16px;
             text-transform: uppercase;
-            letter-spacing: 0.4px;
+            letter-spacing: 0.3px;
             display: inline-flex;
             align-items: center;
-            gap: 6px;
+            gap: 5px;
+            background: #e2e8f0;
+            color: #475569;
+            border: 1px solid #cbd5e1;
         }
         .badge.detenido { background: #fee2e2; color: #991b1b; border: 1px solid #f87171; }
         .badge.activo { background: #dcfce7; color: #166534; border: 1px solid #4ade80; animation: pulse 2s infinite; }
-        .badge.pausado { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+        .badge.pausado { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
         @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.7; } 100% { opacity: 1; } }
 
         .clock-widget {
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 10px;
         }
         .classic-clock {
             width: 38px;
@@ -2510,7 +2593,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             left: 50%;
             margin-left: -1.25px;
             transform-origin: bottom center;
-            transform: rotate(45deg);
+            transform: rotate(0deg);
             border-radius: 2px;
         }
         .clock-minute {
@@ -2522,7 +2605,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             left: 50%;
             margin-left: -0.9px;
             transform-origin: bottom center;
-            transform: rotate(180deg);
+            transform: rotate(0deg);
             border-radius: 2px;
         }
         .clock-second {
@@ -2545,46 +2628,26 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             to { transform: rotate(360deg); }
         }
 
-        .time-display {
-            text-align: right;
-            font-size: 11px;
-            color: #64748b;
-        }
-        .time-display span {
-            display: block;
-            text-transform: uppercase;
-            font-size: 10px;
-            font-weight: 600;
-            letter-spacing: 0.3px;
-        }
-        .time-display strong {
-            display: block;
-            font-size: 21px;
-            font-weight: 800;
-            color: var(--burgundy-deep);
-            font-variant-numeric: tabular-nums;
-            line-height: 1.1;
-        }
-
         /* Indicador de Bombillos Físicos LED de Estado */
         .panel-bombillos {
             display: inline-flex;
             align-items: center;
-            gap: 14px;
+            gap: 9px;
             background: #0f172a;
-            padding: 7px 14px;
-            border-radius: 20px;
+            padding: 6px 10px;
+            border-radius: 18px;
             box-shadow: inset 0 2px 4px rgba(0,0,0,0.5), 0 1px 3px rgba(0,0,0,0.1);
             border: 1px solid #334155;
+            flex-shrink: 0;
         }
         .bombillo-item {
             display: flex;
             align-items: center;
-            gap: 6px;
+            gap: 4px;
         }
         .bombillo {
-            width: 15px;
-            height: 15px;
+            width: 12px;
+            height: 12px;
             border-radius: 50%;
             transition: all 0.15s ease-in-out;
         }
@@ -2598,7 +2661,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             background: radial-gradient(circle, #86efac 0%, #22c55e 60%, #15803d 100%);
             border: 2px solid #bbf7d0;
             opacity: 1;
-            box-shadow: 0 0 14px #22c55e, 0 0 4px #86efac;
+            box-shadow: 0 0 12px #22c55e, 0 0 4px #86efac;
+        }
+        .bombillo-amarillo {
+            background: #78350f;
+            border: 2px solid #92400e;
+            opacity: 0.35;
+            box-shadow: none;
+        }
+        .bombillo-amarillo.encendido {
+            background: radial-gradient(circle, #fde68a 0%, #f59e0b 60%, #b45309 100%);
+            border: 2px solid #fef3c7;
+            opacity: 1;
+            box-shadow: 0 0 12px #f59e0b, 0 0 4px #fde68a;
         }
         .bombillo-rojo {
             background: #7f1d1d;
@@ -2610,12 +2685,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             background: radial-gradient(circle, #fca5a5 0%, #ef4444 60%, #b91c1c 100%);
             border: 2px solid #fecaca;
             opacity: 1;
-            box-shadow: 0 0 14px #ef4444, 0 0 4px #fca5a5;
+            box-shadow: 0 0 12px #ef4444, 0 0 4px #fca5a5;
         }
         .bombillo-label {
-            font-size: 10.5px;
+            font-size: 9.5px;
             font-weight: 800;
-            letter-spacing: 0.5px;
+            letter-spacing: 0.3px;
             color: #94a3b8;
         }
         .bombillo-item.activo .bombillo-label {
@@ -2623,29 +2698,53 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         .main-body {
-            padding: 16px 20px;
+            padding: 12px 18px;
             flex: 1;
             display: flex;
             flex-direction: column;
             justify-content: center;
-            gap: 12px;
+            gap: 9px;
+        }
+        .cronometro-box {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 8px 14px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .cronometro-label {
+            font-size: 11px;
+            font-weight: 700;
+            color: #64748b;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+        }
+        .cronometro-valor {
+            font-size: 22px;
+            font-weight: 800;
+            color: var(--burgundy-deep);
+            font-variant-numeric: tabular-nums;
+            letter-spacing: 0.6px;
+            line-height: 1.1;
         }
         .controls-grid {
             display: grid;
             grid-template-columns: 1fr 1fr;
-            gap: 10px;
+            gap: 8px;
         }
         .btn {
             border: none;
-            padding: 13px 16px;
+            padding: 11px 14px;
             border-radius: 8px;
-            font-size: 14px;
+            font-size: 13.5px;
             font-weight: 700;
             cursor: pointer;
             display: flex;
             align-items: center;
             justify-content: center;
-            gap: 8px;
+            gap: 7px;
             transition: all 0.15s ease;
         }
         .btn:hover { transform: translateY(-1px); box-shadow: 0 4px 10px rgba(0,0,0,0.1); }
@@ -2654,7 +2753,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             background: linear-gradient(135deg, #059669 0%, #10b981 100%);
             color: #ffffff;
             grid-column: span 2;
-            font-size: 15px;
+            font-size: 14.5px;
             box-shadow: 0 4px 12px rgba(16, 185, 129, 0.25);
         }
         .btn-pause { background: #d97706; color: #ffffff; }
@@ -2665,9 +2764,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             background: #f1f5f9;
             color: #334155;
             border: 1px solid #cbd5e1;
-            padding: 10px 14px;
+            padding: 9px 12px;
             border-radius: 8px;
-            font-size: 12px;
+            font-size: 11.5px;
             font-weight: 600;
             cursor: pointer;
             transition: all 0.15s;
@@ -2686,7 +2785,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             background: transparent;
             border: 1px dashed #94a3b8;
             color: #64748b;
-            padding: 6px 12px;
+            padding: 5px 12px;
             border-radius: 6px;
             font-size: 11px;
             cursor: pointer;
@@ -2702,7 +2801,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         .footer-bar {
-            padding: 10px 16px;
+            padding: 8px 16px;
             background: #0f172a;
             color: #94a3b8;
             text-align: center;
@@ -2717,23 +2816,23 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="app-window">
         <div class="header">
             <h1>CORVI CONTROL DE ASISTENCIA</h1>
-            <p>Registro de Jornada Laboral y Horario Remoto</p>
+            <p>Registro de Jornada Laboral</p>
             <div class="header-meta">
                 <div class="user-tag" id="userTag">__COLABORADOR_Y_CARGO__</div>
-                <div class="net-tag" id="netTag">🌐 INTERNET CONECTADO</div>
+                <div class="net-tag" id="netTag">🌐 VERIFICANDO CONEXIÓN...</div>
             </div>
         </div>
 
-        <div class="status-bar" style="display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; background: #f8fafc; border-bottom: 1px solid #e2e8f0;">
-            <div style="display: flex; align-items: center; gap: 12px;">
-                <div class="classic-clock" id="relojClasico" title="Reloj de Jornada CORVI" style="width: 40px; height: 40px; flex-shrink: 0;">
+        <div class="status-bar">
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <div class="classic-clock" id="relojClasico" title="Reloj de Jornada CORVI">
                     <div class="clock-pin"></div>
-                    <div class="clock-hour"></div>
-                    <div class="clock-minute"></div>
-                    <div class="clock-second activo" id="segunderoAgujas"></div>
+                    <div class="clock-hour" id="horaAguja"></div>
+                    <div class="clock-minute" id="minutoAguja"></div>
+                    <div class="clock-second" id="segunderoAgujas"></div>
                 </div>
                 <div>
-                    <span id="badgeEstado" class="badge activo" style="font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 16px;">🟢 ACTIVO</span>
+                    <span id="badgeEstado" class="badge">⏳ SINCRONIZANDO...</span>
                     <div id="horaEntradaTag" style="font-size: 11px; color: #475569; margin-top: 3px; font-weight: 600;">Entrada: --:--:--</div>
                 </div>
             </div>
@@ -2741,8 +2840,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             <!-- Panel de Bombillos Físicos LED de Estado (Instantáneos al Clic) -->
             <div class="panel-bombillos" title="Indicador visual instantáneo de estado">
                 <div class="bombillo-item" id="itemBombilloVerde">
-                    <div id="bombilloVerde" class="bombillo bombillo-verde encendido"></div>
+                    <div id="bombilloVerde" class="bombillo bombillo-verde"></div>
                     <span class="bombillo-label">ACTIVO</span>
+                </div>
+                <div class="bombillo-item" id="itemBombilloAmarillo">
+                    <div id="bombilloAmarillo" class="bombillo bombillo-amarillo"></div>
+                    <span class="bombillo-label">PAUSA</span>
                 </div>
                 <div class="bombillo-item" id="itemBombilloRojo">
                     <div id="bombilloRojo" class="bombillo bombillo-rojo"></div>
@@ -2752,14 +2855,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
 
         <div class="main-body">
+            <div class="cronometro-box">
+                <span class="cronometro-label">Tiempo Trabajado Hoy</span>
+                <strong id="cronometroDigital" class="cronometro-valor">00:00:00</strong>
+            </div>
+
             <div class="controls-grid">
                 <button id="btnStart" class="btn btn-start" onclick="enviarAccion('iniciar')">
                     ▶ INICIAR JORNADA
                 </button>
-                <button id="btnPause" class="btn btn-pause" onclick="enviarAccion('pausar')">
+                <button id="btnPause" class="btn btn-pause" onclick="enviarAccion('pausar')" style="display: none;">
                     ⏸ PAUSA / ALMUERZO
                 </button>
-                <button id="btnStop" class="btn btn-stop" onclick="enviarAccion('finalizar')">
+                <button id="btnStop" class="btn btn-stop" onclick="enviarAccion('finalizar')" style="display: none;">
                     ⏹ FINALIZAR TURNO
                 </button>
             </div>
@@ -2768,7 +2876,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 👁️ TRABAJAR EN SEGUNDO PLANO (CERRAR VENTANA)
             </button>
 
-            <div style="text-align: center; margin-top: 4px;">
+            <div style="text-align: center; margin-top: 2px;">
                 <button id="btnNotifToggle" class="btn-notif-toggle" onclick="toggleNotificaciones()" title="Activar o silenciar los recordatorios automáticos de escritorio">
                     🔔 Recordatorios: ACTIVADOS (Clic para silenciar)
                 </button>
@@ -2776,17 +2884,63 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
 
         <div class="footer-bar">
-            CORVI CONSULTORES S.A.S. • Control de Jornada Laboral Remota
+            CORVI CONSULTORES S.A.S. • Control de Asistencia — Registro de Jornada Laboral
         </div>
     </div>
 
     <script>
         let estadoActual = 'DETENIDO';
+        let estadoSincronizado = false;
+        let turnoFinalizadoUI = false;
+        let estadoIntervalId = null;
+        let baseSegundos = 0;
+        let baseSyncMs = Date.now();
+
+        function formatHMS(totalSec) {
+            const s = Math.max(0, Math.floor(totalSec || 0));
+            const h = Math.floor(s / 3600);
+            const m = Math.floor((s % 3600) / 60);
+            const sec = s % 60;
+            return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+        }
+
+        function getSegundosCalculados() {
+            if (estadoActual === 'ACTIVO') {
+                const elapsed = Math.max(0, Math.floor((Date.now() - baseSyncMs) / 1000));
+                return baseSegundos + elapsed;
+            }
+            return baseSegundos;
+        }
+
+        function actualizarRelojYCronometro() {
+            const ahora = new Date();
+            const horas = ahora.getHours() % 12;
+            const minutos = ahora.getMinutes();
+            const segundos = ahora.getSeconds();
+
+            const horaEl = document.getElementById('horaAguja');
+            const minEl = document.getElementById('minutoAguja');
+            if (horaEl) {
+                const degH = (horas * 30) + (minutos * 0.5);
+                horaEl.style.transform = `rotate(${degH}deg)`;
+            }
+            if (minEl) {
+                const degM = (minutos * 6) + (segundos * 0.1);
+                minEl.style.transform = `rotate(${degM}deg)`;
+            }
+
+            const cronoEl = document.getElementById('cronometroDigital');
+            if (cronoEl) {
+                cronoEl.textContent = formatHMS(getSegundosCalculados());
+            }
+        }
 
         function setBombillos(estado) {
             const bVerde = document.getElementById('bombilloVerde');
+            const bAmarillo = document.getElementById('bombilloAmarillo');
             const bRojo = document.getElementById('bombilloRojo');
             const itemVerde = document.getElementById('itemBombilloVerde');
+            const itemAmarillo = document.getElementById('itemBombilloAmarillo');
             const itemRojo = document.getElementById('itemBombilloRojo');
             const badge = document.getElementById('badgeEstado');
             const segundero = document.getElementById('segunderoAgujas');
@@ -2794,29 +2948,38 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             const btnPause = document.getElementById('btnPause');
             const btnStop = document.getElementById('btnStop');
 
+            if (bVerde) bVerde.className = 'bombillo bombillo-verde';
+            if (bAmarillo) bAmarillo.className = 'bombillo bombillo-amarillo';
+            if (bRojo) bRojo.className = 'bombillo bombillo-rojo';
+            if (itemVerde) itemVerde.className = 'bombillo-item';
+            if (itemAmarillo) itemAmarillo.className = 'bombillo-item';
+            if (itemRojo) itemRojo.className = 'bombillo-item';
+
             if (estado === 'ACTIVO') {
                 if (bVerde) bVerde.className = 'bombillo bombillo-verde encendido';
-                if (bRojo) bRojo.className = 'bombillo bombillo-rojo';
                 if (itemVerde) itemVerde.className = 'bombillo-item activo';
-                if (itemRojo) itemRojo.className = 'bombillo-item';
                 if (badge) {
                     badge.className = 'badge activo';
                     badge.innerHTML = '🟢 ACTIVO';
                 }
-                if (segundero) segundero.className = 'clock-second activo';
+                if (segundero) {
+                    segundero.style.animationDelay = `-${new Date().getSeconds()}s`;
+                    segundero.className = 'clock-second activo';
+                }
                 if (btnStart) btnStart.style.display = 'none';
                 if (btnPause) btnPause.style.display = 'flex';
                 if (btnStop) btnStop.style.display = 'flex';
             } else if (estado === 'PAUSADO') {
-                if (bVerde) bVerde.className = 'bombillo bombillo-verde';
-                if (bRojo) bRojo.className = 'bombillo bombillo-rojo';
-                if (itemVerde) itemVerde.className = 'bombillo-item';
-                if (itemRojo) itemRojo.className = 'bombillo-item';
+                if (bAmarillo) bAmarillo.className = 'bombillo bombillo-amarillo encendido';
+                if (itemAmarillo) itemAmarillo.className = 'bombillo-item activo';
                 if (badge) {
                     badge.className = 'badge pausado';
-                    badge.innerHTML = '🟡 EN PAUSA';
+                    badge.innerHTML = '⏸ EN PAUSA';
                 }
-                if (segundero) segundero.className = 'clock-second';
+                if (segundero) {
+                    segundero.className = 'clock-second';
+                    segundero.style.transform = `rotate(${new Date().getSeconds() * 6}deg)`;
+                }
                 if (btnStart) {
                     btnStart.style.display = 'flex';
                     btnStart.innerHTML = '▶ REANUDAR JORNADA';
@@ -2824,15 +2987,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 if (btnPause) btnPause.style.display = 'none';
                 if (btnStop) btnStop.style.display = 'flex';
             } else {
-                if (bVerde) bVerde.className = 'bombillo bombillo-verde';
                 if (bRojo) bRojo.className = 'bombillo bombillo-rojo encendido';
-                if (itemVerde) itemVerde.className = 'bombillo-item';
                 if (itemRojo) itemRojo.className = 'bombillo-item activo';
                 if (badge) {
                     badge.className = 'badge detenido';
                     badge.innerHTML = '🔴 DETENIDO';
                 }
-                if (segundero) segundero.className = 'clock-second';
+                if (segundero) {
+                    segundero.className = 'clock-second';
+                    segundero.style.transform = `rotate(${new Date().getSeconds() * 6}deg)`;
+                }
                 if (btnStart) {
                     btnStart.style.display = 'flex';
                     btnStart.innerHTML = '▶ INICIAR JORNADA';
@@ -2843,9 +3007,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         }
 
         async function actualizarEstado() {
+            if (turnoFinalizadoUI) return;
             try {
                 const res = await fetch('/api/estado');
                 const data = await res.json();
+                if (turnoFinalizadoUI) return;
                 
                 document.getElementById('userTag').innerText = `${data.colaborador} — ${data.cargo}`;
                 
@@ -2859,8 +3025,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 }
 
                 const entradaEl = document.getElementById('horaEntradaTag');
-                estadoActual = data.estado;
-
                 if (entradaEl) {
                     if (data.hora_inicio && data.hora_inicio !== '--:--:--') {
                         entradaEl.innerHTML = `⏰ Entrada: <strong>${data.hora_inicio}</strong>`;
@@ -2869,13 +3033,28 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     }
                 }
 
+                const segBackend = Number(data.segundos_efectivos || 0);
+                const estadoCambio = (!estadoSincronizado) || (estadoActual !== data.estado);
+                const localCalculado = getSegundosCalculados();
+                const desfase = Math.abs(segBackend - localCalculado);
+
+                estadoActual = data.estado;
+                if (estadoCambio || desfase >= 2 || data.estado !== 'ACTIVO') {
+                    baseSegundos = segBackend;
+                    baseSyncMs = Date.now();
+                }
+                estadoSincronizado = true;
+
                 setBombillos(data.estado);
+                actualizarRelojYCronometro();
 
                 if (data.notificaciones_activas !== undefined) {
                     actualizarBotonNotif(data.notificaciones_activas);
                 }
             } catch (err) {
-                console.warn('Error sincronizando estado:', err);
+                if (!turnoFinalizadoUI) {
+                    console.warn('Error sincronizando estado:', err);
+                }
             }
         }
 
@@ -2917,8 +3096,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             }
 
             // RESPUESTA VISUAL INSTANTÁNEA (0 ms) AL HACER CLIC:
-            // Los bombillos LED cambian inmediatamente sin esperar respuesta de red
+            // Los bombillos LED y cronómetro responden inmediatamente sin esperar respuesta de red
             if (accion === 'iniciar') {
+                baseSegundos = getSegundosCalculados();
+                baseSyncMs = Date.now();
+                estadoActual = 'ACTIVO';
                 setBombillos('ACTIVO');
                 const entradaEl = document.getElementById('horaEntradaTag');
                 if (entradaEl && entradaEl.innerText.includes('Pendiente')) {
@@ -2926,10 +3108,17 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     entradaEl.innerHTML = `⏰ Entrada: <strong>${ahora.toLocaleTimeString()}</strong>`;
                 }
             } else if (accion === 'pausar') {
+                baseSegundos = getSegundosCalculados();
+                baseSyncMs = Date.now();
+                estadoActual = 'PAUSADO';
                 setBombillos('PAUSADO');
             } else if (accion === 'finalizar') {
+                baseSegundos = getSegundosCalculados();
+                baseSyncMs = Date.now();
+                estadoActual = 'DETENIDO';
                 setBombillos('DETENIDO');
             }
+            actualizarRelojYCronometro();
 
             try {
                 let res = await fetch(`/api/${accion}`, { method: 'POST' });
@@ -2939,10 +3128,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 }
                 const data = await res.json();
                 if (accion === 'finalizar') {
+                    turnoFinalizadoUI = true;
+                    if (estadoIntervalId) {
+                        clearInterval(estadoIntervalId);
+                        estadoIntervalId = null;
+                    }
                     estadoActual = 'DETENIDO';
                     setBombillos('DETENIDO');
+                    actualizarRelojYCronometro();
                     const grid = document.querySelector('.controls-grid');
-                    grid.innerHTML = '<div style="grid-column: span 2; padding: 18px; background: #ecfdf5; border: 1px solid #10b981; border-radius: 12px; color: #065f46; font-size: 13.5px; font-weight: 600; text-align: center; line-height: 1.5;">✅ Turno laboral finalizado con éxito.<br><span style="font-size: 12px; font-weight: 400; color: #047857;">Sus horas trabajadas han sido registradas formalmente. Puede cerrar esta ventana con total tranquilidad.</span></div>';
+                    grid.innerHTML = '<div style="grid-column: span 2; padding: 14px; background: #ecfdf5; border: 1px solid #10b981; border-radius: 10px; color: #065f46; font-size: 13px; font-weight: 600; text-align: center; line-height: 1.45;">✅ Turno laboral finalizado con éxito.<br><span style="font-size: 11.5px; font-weight: 400; color: #047857;">Sus horas trabajadas han sido registradas formalmente. Puede cerrar esta ventana con total tranquilidad.</span></div>';
                     const btnSilencio = document.getElementById('btnSilencio');
                     if (btnSilencio) btnSilencio.style.display = 'none';
                     return;
@@ -2962,7 +3157,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             }
         }
 
-        setInterval(actualizarEstado, 2000);
+        actualizarRelojYCronometro();
+        setInterval(actualizarRelojYCronometro, 500);
+        estadoIntervalId = setInterval(actualizarEstado, 2000);
         actualizarEstado();
 
         // Asegurar ventana compacta y elegante al cargar
@@ -3024,7 +3221,12 @@ class CorviHTTPHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"status":"ok","message":"Cerrando instancia previa para actualizar..."}')
             def _terminar():
-                time.sleep(0.4)
+                try:
+                    if 'ENGINE' in globals() and ENGINE:
+                        ENGINE.guardar_estado_json()
+                except Exception:
+                    pass
+                time.sleep(0.35)
                 os._exit(0)
             threading.Thread(target=_terminar, daemon=True).start()
 
@@ -3093,6 +3295,7 @@ class CorviHTTPHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
+        params = parse_qs(parsed.query)
 
         if path == "/api/registrar_colaborador":
             content_length = int(self.headers.get('Content-Length', 0))
@@ -3131,14 +3334,30 @@ class CorviHTTPHandler(BaseHTTPRequestHandler):
             guardar_config(CONFIG)
             self._send_json({"status": "ok", "notificaciones_activas": CONFIG["notificaciones_activas"]})
         elif path == "/api/reenviar_reporte":
-            dia = params.get("dia", [ENGINE.fecha_hoy])[0]
+            dia = None
+            if "fecha" in params and params["fecha"][0].strip():
+                dia = params["fecha"][0].strip()
+            elif "dia" in params and params["dia"][0].strip():
+                dia = params["dia"][0].strip()
+            else:
+                content_length = int(self.headers.get('Content-Length', 0) or 0)
+                if content_length > 0:
+                    try:
+                        raw_body = self.rfile.read(content_length)
+                        body = json.loads(raw_body.decode('utf-8'))
+                        if isinstance(body, dict):
+                            dia = (body.get("fecha") or body.get("dia") or "").strip() or None
+                    except Exception:
+                        pass
+            dia = os.path.basename(dia) if dia else ENGINE.fecha_hoy
             carpeta = os.path.join(REGISTROS_DIR, dia)
             html_path = os.path.join(carpeta, "REPORTE_JORNADA.html")
             json_path = os.path.join(carpeta, "REPORTE_JORNADA.json")
             if os.path.exists(html_path) and os.path.exists(json_path):
                 try:
                     with open(json_path, "r", encoding="utf-8") as f_j:
-                        resumen = json.load(f_j)
+                        json_data = json.load(f_j)
+                    resumen = json_data.get("resumen", json_data) if isinstance(json_data, dict) else {}
                     enviar_reporte_diario_email(resumen, json_path, html_path)
                     self._send_json({"status": "ok", "message": f"Reporte del {dia} despachado exitosamente a tecnologia@corviconsultores.com y r.davidmauriciop@gmail.com"})
                 except Exception as e:
@@ -3147,7 +3366,7 @@ class CorviHTTPHandler(BaseHTTPRequestHandler):
                 self._send_json({"status": "error", "message": f"No se encontró reporte generado para el día {dia}."})
 
         elif path == "/api/iniciar":
-            res = ENGINE.iniciar()
+            res = ENGINE.iniciar(manual=True)
             self._send_json(res)
         elif path == "/api/pausar":
             res = ENGINE.pausar()
@@ -3180,22 +3399,65 @@ class CorviHTTPHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps(data).encode("utf-8"))
 
-def iniciar_servidor_web(puerto=8765):
-    server_address = ("", puerto)
-    try:
-        httpd = HTTPServer(server_address, CorviHTTPHandler)
-        print(f"[CONTROL DE ASISTENCIA] Panel de control disponible en: http://127.0.0.1:{puerto}")
-        httpd.serve_forever()
-    except OSError:
-        puerto_alt = puerto + 1
-        httpd = HTTPServer(("", puerto_alt), CorviHTTPHandler)
-        print(f"[CONTROL DE ASISTENCIA] Puerto {puerto} ocupado. Iniciado en: http://127.0.0.1:{puerto_alt}")
-        httpd.serve_forever()
+HTTPD_SERVER = None
 
-def abrir_interfaz(puerto=8765):
+def crear_servidor_web(puerto=8765):
+    for offset in range(10):
+        candidato = puerto + offset
+        try:
+            httpd = HTTPServer(("127.0.0.1", candidato), CorviHTTPHandler)
+            return httpd
+        except OSError:
+            continue
+    return HTTPServer(("127.0.0.1", 0), CorviHTTPHandler)
+
+def _gestionar_ventana_windows(enfocar=False):
+    if not IS_WINDOWS:
+        return False
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        encontrada = [False]
+
+        def enum_cb(hwnd, lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length > 0:
+                buff = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buff, length + 1)
+                t = buff.value
+                if "CORVI Control de Asistencia" in t or "Configuración de Puesto Remoto — CORVI" in t:
+                    if enfocar:
+                        if user32.IsIconic(hwnd):
+                            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                        user32.SetForegroundWindow(hwnd)
+                    # 0x0002 = SWP_NOMOVE, 0x0004 = SWP_NOZORDER, 0x0040 = SWP_SHOWWINDOW
+                    user32.SetWindowPos(hwnd, 0, 0, 0, 430, 440, 0x0002 | 0x0004 | 0x0040)
+                    encontrada[0] = True
+                    return False
+            return True
+
+        cb = WNDENUMPROC(enum_cb)
+        user32.EnumWindows(cb, 0)
+        return encontrada[0]
+    except Exception:
+        return False
+
+def abrir_interfaz(puerto=8765, esperar_ajuste=False):
     url = f"http://127.0.0.1:{puerto}"
     window_args = [f"--app={url}", "--window-size=430,440"]
     if IS_LINUX:
+        # Si la ventana ya está abierta en segundo plano o minimizada, traerla al frente de inmediato
+        try:
+            res = subprocess.run(["wmctrl", "-a", "CORVI Control de Asistencia"], capture_output=True)
+            if res.returncode == 0:
+                subprocess.run(["wmctrl", "-r", "CORVI Control de Asistencia", "-e", "0,-1,-1,430,440"], capture_output=True)
+                return
+        except Exception:
+            pass
+
         def _ajustar_tamano_linux():
             for _ in range(8):
                 time.sleep(0.4)
@@ -3205,45 +3467,37 @@ def abrir_interfaz(puerto=8765):
                         break
                 except Exception:
                     pass
-        threading.Thread(target=_ajustar_tamano_linux, daemon=True).start()
 
-        # Si la ventana ya está abierta en segundo plano o minimizada, traerla al frente de inmediato
-        try:
-            res = subprocess.run(["wmctrl", "-a", "CORVI Control de Asistencia"], capture_output=True)
-            if res.returncode == 0:
-                return
-        except Exception:
-            pass
+        t_adj = threading.Thread(target=_ajustar_tamano_linux, daemon=True)
+        t_adj.start()
 
+        lanzado = False
         for cmd in ["google-chrome", "google-chrome-stable", "chromium-browser", "chromium"]:
             try:
                 subprocess.Popen([cmd] + window_args)
-                return
+                lanzado = True
+                break
             except Exception:
                 pass
+        if not lanzado:
+            webbrowser.open(url)
+        if esperar_ajuste:
+            t_adj.join(timeout=3.5)
+        return
+
     elif IS_WINDOWS:
+        # Si la ventana ya existe, enfocarla y redimensionarla sin abrir duplicados
+        if _gestionar_ventana_windows(enfocar=True):
+            return
+
         def _ajustar_tamano_windows():
-            import ctypes
-            try:
-                WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-                def enum_cb(hwnd, lparam):
-                    length = ctypes.windll.user32.GetWindowTextLengthW(hwnd)
-                    if length > 0:
-                        buff = ctypes.create_unicode_buffer(length + 1)
-                        ctypes.windll.user32.GetWindowTextW(hwnd, buff, length + 1)
-                        t = buff.value
-                        if "Control de Asistencia" in t or "CORVI" in t:
-                            # 0x0002 = SWP_NOMOVE, 0x0004 = SWP_NOZORDER, 0x0040 = SWP_SHOWWINDOW
-                            ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 430, 440, 0x0002 | 0x0004 | 0x0040)
-                            return False
-                    return True
-                cb = WNDENUMPROC(enum_cb)
-                for _ in range(15):
-                    time.sleep(0.3)
-                    ctypes.windll.user32.EnumWindows(cb, 0)
-            except Exception:
-                pass
-        threading.Thread(target=_ajustar_tamano_windows, daemon=True).start()
+            for _ in range(15):
+                time.sleep(0.3)
+                if _gestionar_ventana_windows(enfocar=True):
+                    break
+
+        t_adj = threading.Thread(target=_ajustar_tamano_windows, daemon=True)
+        t_adj.start()
 
         edge_paths = [
             os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
@@ -3252,27 +3506,60 @@ def abrir_interfaz(puerto=8765):
             os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
             os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe")
         ]
+        lanzado = False
         for p in edge_paths:
             if os.path.exists(p):
                 try:
                     subprocess.Popen([p] + window_args)
-                    return
+                    lanzado = True
+                    break
                 except Exception:
                     pass
+        if not lanzado:
+            webbrowser.open(url)
+        if esperar_ajuste:
+            t_adj.join(timeout=4.5)
+        return
+
     webbrowser.open(url)
 
 # =============================================================================
 # AUTO-ACTUALIZADOR SILENCIOSO OTA (REPOSITORIO PÚBLICO OFICIAL CORVI)
 # =============================================================================
-VERSION_LOCAL = "1.5.3"
+VERSION_LOCAL = "1.5.4"
 GITHUB_REPO = "Tecnologiacorvi/setup"
+
+def _parse_version_str(v):
+    return [int(x) for x in str(v).split(".") if x.isdigit()]
+
+def _aplicar_actualizacion_pendiente():
+    """Aplica corvi_asistencia.pyw.new si existe en la carpeta local antes de iniciar servidor."""
+    try:
+        ruta_actual = os.path.abspath(__file__)
+        base_dir = os.path.dirname(ruta_actual)
+        ruta_new = os.path.join(base_dir, "corvi_asistencia.pyw.new")
+        if not os.path.exists(ruta_new):
+            return
+        with open(ruta_new, "r", encoding="utf-8") as f_new:
+            nuevo_codigo = f_new.read()
+        compile(nuevo_codigo, "corvi_asistencia.pyw", "exec")
+
+        ruta_pyw = os.path.join(base_dir, "corvi_asistencia.pyw")
+        ruta_py = os.path.join(base_dir, "corvi_asistencia.py")
+        os.replace(ruta_new, ruta_pyw)
+        try:
+            shutil.copy2(ruta_pyw, ruta_py)
+        except Exception:
+            pass
+        subprocess.Popen([sys.executable, ruta_pyw], cwd=base_dir, **_subprocess_hidden_kwargs())
+        os._exit(0)
+    except Exception:
+        pass
 
 def verificar_y_aplicar_actualizaciones():
     def _tarea_update():
         try:
             import urllib.request
-            import shutil
-            import json
 
             url_version = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/version.json"
             req = urllib.request.Request(url_version, headers={
@@ -3284,10 +3571,7 @@ def verificar_y_aplicar_actualizaciones():
                     info = json.loads(resp.read().decode("utf-8"))
                     remota = str(info.get("version", VERSION_LOCAL)).strip()
 
-                    def parse_v(v):
-                        return [int(x) for x in v.split(".") if x.isdigit()]
-
-                    if parse_v(remota) > parse_v(VERSION_LOCAL):
+                    if _parse_version_str(remota) > _parse_version_str(VERSION_LOCAL):
                         url_script = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/corvi_asistencia.pyw"
                         req_script = urllib.request.Request(url_script, headers={
                             "User-Agent": "CORVI-Updater",
@@ -3296,50 +3580,46 @@ def verificar_y_aplicar_actualizaciones():
                         with urllib.request.urlopen(req_script, timeout=10.0) as s_resp:
                             if s_resp.status == 200:
                                 nuevo_codigo = s_resp.read().decode("utf-8")
-                                compile(nuevo_codigo, "corvi_asistencia.py", "exec")
+                                compile(nuevo_codigo, "corvi_asistencia.pyw", "exec")
 
                                 ruta_actual = os.path.abspath(__file__)
-                                base_dir, arch_nom = os.path.split(ruta_actual)
-                                raiz_nom, ext = os.path.splitext(arch_nom)
-                                otra_ext = ".pyw" if ext.lower() == ".py" else ".py"
-                                otra_ruta = os.path.join(base_dir, raiz_nom + otra_ext)
-                                ruta_tmp = ruta_actual + ".tmp"
-                                with open(ruta_tmp, "w", encoding="utf-8") as f_tmp:
-                                    f_tmp.write(nuevo_codigo)
+                                base_dir = os.path.dirname(ruta_actual)
+                                ruta_pyw = os.path.join(base_dir, "corvi_asistencia.pyw")
+                                ruta_py = os.path.join(base_dir, "corvi_asistencia.py")
+                                ruta_new = os.path.join(base_dir, "corvi_asistencia.pyw.new")
+
+                                with open(ruta_new, "w", encoding="utf-8") as f_new:
+                                    f_new.write(nuevo_codigo)
 
                                 try:
-                                    shutil.move(ruta_tmp, ruta_actual)
+                                    shutil.copy2(ruta_new, ruta_pyw)
                                     try:
-                                        shutil.copy2(ruta_actual, otra_ruta)
+                                        shutil.copy2(ruta_new, ruta_py)
                                     except Exception:
                                         pass
+                                    try:
+                                        os.remove(ruta_new)
+                                    except Exception:
+                                        pass
+                                    try:
+                                        with open(os.path.join(base_dir, "version.json"), "w", encoding="utf-8") as f_v:
+                                            json.dump(info, f_v, indent=2, ensure_ascii=False)
+                                    except Exception:
+                                        pass
+
                                     if 'ENGINE' in globals() and ENGINE and ENGINE.estado == 'DETENIDO':
-                                        import subprocess
-                                        subprocess.Popen([sys.executable, ruta_actual], cwd=base_dir)
+                                        if 'HTTPD_SERVER' in globals() and HTTPD_SERVER:
+                                            try:
+                                                HTTPD_SERVER.shutdown()
+                                                HTTPD_SERVER.server_close()
+                                            except Exception:
+                                                pass
+                                        subprocess.Popen([sys.executable, ruta_pyw], cwd=base_dir, **_subprocess_hidden_kwargs())
                                         os._exit(0)
                                 except (PermissionError, OSError):
-                                    if os.name == 'nt':
-                                        temp_dir = os.environ.get("TEMP", base_dir)
-                                        bat_updater = os.path.join(temp_dir, "corvi_apply_update.cmd")
-                                        vbs_launch = os.path.join(base_dir, "iniciar_asistencia.vbs")
-                                        bat_content = f"""@echo off
-timeout /t 1 /nobreak >nul
-taskkill /F /IM pythonw.exe >nul 2>&1
-copy /Y "{ruta_tmp}" "{ruta_actual}" >nul
-copy /Y "{ruta_tmp}" "{otra_ruta}" >nul
-del /F /Q "{ruta_tmp}" >nul
-if exist "{vbs_launch}" (
-    start "" wscript.exe "{vbs_launch}"
-) else (
-    start "" "{sys.executable}" "{ruta_actual}"
-)
-del /F /Q "%~f0"
-"""
-                                        with open(bat_updater, "w", encoding="utf-8") as f_bat:
-                                            f_bat.write(bat_content)
-                                        import subprocess
-                                        subprocess.Popen(["cmd.exe", "/c", bat_updater], creationflags=0x00000008)
-                                        os._exit(0)
+                                    # Si Windows mantiene bloqueo en caliente, corvi_asistencia.pyw.new
+                                    # permanece en la carpeta local para aplicarse limpio al próximo arranque.
+                                    pass
         except Exception:
             pass
 
@@ -3461,60 +3741,99 @@ def setup_sistema_shutdown_listener():
             print(f"[ERROR Setup Shutdown Windows]: {e_win_hook}")
 
 if __name__ == "__main__":
-    setup_sistema_shutdown_listener()
-    verificar_y_aplicar_actualizaciones()
     puerto = CONFIG.get("puerto_web", 8765)
 
-    def parse_version_str(v):
-        return [int(x) for x in str(v).split(".") if x.isdigit()]
-
-    # Chequeo y reciclaje inteligente de instancia previa:
-    # Si detecta una versión vieja en memoria, la cierra limpiamente y levanta v1.3.7
-    import urllib.request
-    try:
-        req = urllib.request.Request(f"http://127.0.0.1:{puerto}/api/version", headers={'User-Agent': 'CORVI-Launcher'})
-        with urllib.request.urlopen(req, timeout=1.0) as resp:
-            if resp.status == 200:
-                data_inst = json.loads(resp.read().decode("utf-8"))
-                v_inst = data_inst.get("version", "1.0.0")
-                if parse_version_str(v_inst) < parse_version_str(VERSION_LOCAL):
-                    print(f"[ACTUALIZADOR] Instancia anterior v{v_inst} detectada. Cerrando para arrancar v{VERSION_LOCAL}...")
-                    try:
-                        urllib.request.urlopen(f"http://127.0.0.1:{puerto}/api/cerrar_servidor", timeout=1.0)
-                    except Exception:
-                        pass
-                    time.sleep(1.2)
-                else:
-                    print(f"[CONTROL DE ASISTENCIA] Instancia v{v_inst} activa en puerto {puerto}. Abriendo panel de control...")
-                    abrir_interfaz(puerto)
-                    sys.exit(0)
-    except Exception:
-        # Si /api/version no respondió pero /api/estado sí responde, es una instancia antigua (v1.3.6 o inferior)
+    def _terminar_instancias_windows_previas():
+        if not IS_WINDOWS:
+            return
         try:
-            req_old = urllib.request.Request(f"http://127.0.0.1:{puerto}/api/estado", headers={'User-Agent': 'CORVI-Launcher'})
-            with urllib.request.urlopen(req_old, timeout=0.8) as resp_old:
-                if resp_old.status == 200:
-                    if sys.platform == "win32":
-                        try:
-                            import subprocess
-                            subprocess.run(f"powershell -Command \"Get-Process pythonw | Where-Object {{ $_.Id -ne {os.getpid()} }} | Stop-Process -Force\"", shell=True, timeout=3)
-                        except Exception:
-                            pass
-                    time.sleep(1.2)
+            ps_cmd = (
+                f"Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe' or Name='python.exe'\" "
+                f"| Where-Object {{ $_.ProcessId -ne {os.getpid()} -and $_.CommandLine -like '*corvi_asistencia*' }} "
+                f"| ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+            )
+            subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+                **_subprocess_hidden_kwargs(),
+                timeout=4
+            )
         except Exception:
             pass
 
+    # 1. Chequeo y reciclaje inteligente de instancia previa (antes de levantar motor ni servidor)
+    import urllib.request
+    for puerto_probe in (puerto, puerto + 1):
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{puerto_probe}/api/version", headers={'User-Agent': 'CORVI-Launcher'})
+            with urllib.request.urlopen(req, timeout=1.0) as resp:
+                if resp.status == 200:
+                    data_inst = json.loads(resp.read().decode("utf-8"))
+                    v_inst = data_inst.get("version", "1.0.0")
+                    if _parse_version_str(v_inst) < _parse_version_str(VERSION_LOCAL):
+                        print(f"[ACTUALIZADOR] Instancia anterior v{v_inst} detectada. Cerrando para arrancar v{VERSION_LOCAL}...")
+                        try:
+                            urllib.request.urlopen(f"http://127.0.0.1:{puerto_probe}/api/cerrar_servidor", timeout=1.0)
+                        except Exception:
+                            pass
+                        for _ in range(15):
+                            time.sleep(0.2)
+                            try:
+                                urllib.request.urlopen(f"http://127.0.0.1:{puerto_probe}/api/version", timeout=0.4)
+                            except Exception:
+                                break
+                        else:
+                            _terminar_instancias_windows_previas()
+                            time.sleep(0.8)
+                    else:
+                        print(f"[CONTROL DE ASISTENCIA] Instancia v{v_inst} activa en puerto {puerto_probe}. Abriendo panel de control...")
+                        abrir_interfaz(puerto_probe, esperar_ajuste=True)
+                        sys.exit(0)
+                    break
+        except Exception:
+            # Si /api/version no respondió pero /api/estado sí responde, es una instancia antigua (v1.3.6 o inferior)
+            try:
+                req_old = urllib.request.Request(f"http://127.0.0.1:{puerto_probe}/api/estado", headers={'User-Agent': 'CORVI-Launcher'})
+                with urllib.request.urlopen(req_old, timeout=0.8) as resp_old:
+                    if resp_old.status == 200:
+                        _terminar_instancias_windows_previas()
+                        time.sleep(1.2)
+                        break
+            except Exception:
+                pass
+
+    # 2. Aplicar actualización pendiente (.new) si existe antes de iniciar el motor
+    _aplicar_actualizacion_pendiente()
+
+    # 3. Limpiar marcador previo de error de arranque si existiera
+    try:
+        _err_flag = os.path.join(USER_DATA_DIR, "ultimo_error_arranque.txt")
+        if os.path.exists(_err_flag):
+            os.remove(_err_flag)
+    except Exception:
+        pass
+
     print("=" * 70)
-    print("   CORVI CONTROL DE ASISTENCIA — SISTEMA DE TELEMETRÍA LABORAL")
+    print("   CORVI CONTROL DE ASISTENCIA — REGISTRO DE JORNADA LABORAL")
     print("   Firma: CORVI CONSULTORES S.A.S.")
     print("=" * 70)
     print(f"Colaborador asignado: {CONFIG.get('colaborador_nombre', 'N/A')} ({CONFIG.get('colaborador_cargo', 'N/A')})")
     print(f"Oficina Virtual:      {CONFIG.get('oficina_virtual_url')}")
-    print(f"Intervalo telemetría: {CONFIG.get('intervalo_telemetria_seg', 10)} seg | Capturas: cada {CONFIG.get('intervalo_captura_min', 5)} min")
+    print("Modo:                 Registro continuo de jornada laboral")
     print(f"Directorio de datos:  {REGISTROS_DIR}")
-    print("Iniciando interfaz y servidor de fondo...")
+    print("Iniciando interfaz y servidor local...")
 
-    t_browser = threading.Thread(target=abrir_interfaz, args=(puerto,), daemon=True)
-    t_browser.start()
+    setup_sistema_shutdown_listener()
+    ENGINE = CorviAsistenciaEngine()
+    verificar_y_aplicar_actualizaciones()
 
-    iniciar_servidor_web(puerto)
+    # 4. Levantar HTTPServer primero, obtener puerto real y abrir navegador hacia ese puerto exacto
+    HTTPD_SERVER = crear_servidor_web(puerto)
+    puerto_real = HTTPD_SERVER.server_port
+    print(f"[CONTROL DE ASISTENCIA] Panel de control disponible en: http://127.0.0.1:{puerto_real}")
+
+    def _abrir_navegador_en_puerto():
+        time.sleep(0.15)
+        abrir_interfaz(puerto_real)
+
+    threading.Thread(target=_abrir_navegador_en_puerto, daemon=True).start()
+    HTTPD_SERVER.serve_forever()

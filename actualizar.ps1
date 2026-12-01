@@ -1,4 +1,4 @@
-# Actualizador Oficial CORVI Control de Asistencia v1.5.3
+# Actualizador Oficial CORVI Control de Asistencia v1.5.4
 $ErrorActionPreference = "SilentlyContinue"
 Stop-Process -Name pythonw -Force -ErrorAction SilentlyContinue
 Stop-Process -Name python -Force -ErrorAction SilentlyContinue
