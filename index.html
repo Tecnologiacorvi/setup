@@ -458,59 +458,36 @@
         </div>
     </div>
 
-    <!-- SECCIÓN DE INSTALACIÓN LINEAL EN 2 PASOS -->
+    <!-- SECCIÓN DE INSTALACIÓN EN 1 SOLO PASO -->
     <div class="section-title">
         <span>PASO 1: ACTIVACIÓN EN TU COMPUTADOR WINDOWS</span>
-        <span class="section-badge">Proceso en 2 Pasos</span>
+        <span class="section-badge">1 Solo Paso</span>
     </div>
 
     <div class="steps-container">
-        <!-- SUBPASO 1: INSTALAR PYTHON OFICIAL -->
+        <!-- INSTALACIÓN AUTOMÁTICA -->
         <div class="step-item">
             <div class="step-num">1</div>
             <div class="step-body">
                 <h3>
-                    <span>Instalar el Motor Oficial de Python</span>
-                    <span style="font-size: 11px; background: rgba(59, 130, 246, 0.2); color: #93c5fd; padding: 2px 8px; border-radius: 4px; font-weight: normal;">Requisito Único</span>
-                </h3>
-                <p>La aplicación utiliza el motor oficial de Python. Descarga el instalador certificado de Microsoft / Python.org e instálalo en tu equipo:</p>
-                
-                <a href="https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe" class="action-link-btn btn-green" download>
-                    ⬇ Descargar Python 3.11 Oficial de Python.org (25 MB)
-                </a>
-
-                <div class="callout-warning">
-                    <p>
-                        ⚠️ <strong>Paso indispensable:</strong> Al abrir el instalador de Python, <strong>marca la casilla "Add python.exe to PATH"</strong> que aparece en la parte inferior antes de presionar <em>Install Now</em>.
-                    </p>
-                </div>
-
-                <div class="callout-info">
-                    <p>💡 <em>¿Tu equipo ya tiene Python instalado?</em> Entonces pasa directamente al Paso 2.</p>
-                </div>
-            </div>
-        </div>
-
-        <!-- SUBPASO 2: ACTIVAR APLICATIVO CORVI -->
-        <div class="step-item">
-            <div class="step-num">2</div>
-            <div class="step-body">
-                <h3>
-                    <span>Activar CORVI Control de Asistencia</span>
+                    <span>Instalar CORVI Control de Asistencia (v1.5.4)</span>
                     <span style="font-size: 11px; background: rgba(16, 185, 129, 0.2); color: #34d399; padding: 2px 8px; border-radius: 4px; font-weight: normal;">Crea el Icono en el Escritorio</span>
                 </h3>
-                <p>Una vez instalado Python, elige cualquiera de estas dos formas sencillas para activar tu aplicativo:</p>
-
-                <p style="margin-top: 12px; margin-bottom: 4px; font-weight: 600; color: #ffffff;">
-                    Opción A: Ejecutar desde teclado (Recomendado):
-                </p>
-                <p style="font-size: 12px; margin-bottom: 6px;">Presiona las teclas <span class="kbd">Windows</span> + <span class="kbd">R</span>, pega esta instrucción y presiona <strong>Aceptar</strong>:</p>
+                <p>No necesitas instalar programas adicionales ni configurar nada técnico. Presiona las teclas <span class="kbd">Windows</span> + <span class="kbd">R</span>, pega esta instrucción y presiona <strong>Aceptar</strong>:</p>
                 
                 <div class="command-box">
-                    <span class="command-text" id="cmdText1">cmd /c curl -sL https://raw.githubusercontent.com/Tecnologiacorvi/setup/main/setup.cmd -o %TEMP%\setup.cmd && %TEMP%\setup.cmd</span>
+                    <span class="command-text" id="cmdText1">cmd /c mkdir "%LOCALAPPDATA%\CORVI_Asistencia" 2&gt;nul &amp; curl -fsSL https://raw.githubusercontent.com/Tecnologiacorvi/setup/main/setup.cmd -o "%LOCALAPPDATA%\CORVI_Asistencia\setup.cmd" &amp;&amp; "%LOCALAPPDATA%\CORVI_Asistencia\setup.cmd"</span>
                     <button class="copy-btn" onclick="copiar('cmdText1', this)">Copiar Instrucción</button>
                 </div>
-                <p style="font-size: 12px; color: #64748b; margin-top: 8px;">(Al pegarlo en Windows + R y presionar Aceptar, se configura el aplicativo y se crea el icono en el Escritorio automáticamente).</p>
+                <p style="font-size: 12px; color: #94a3b8; margin-top: 8px;">En segundos descarga todo automáticamente, crea el acceso directo con el Logo de CORVI en tu Escritorio y abre el panel con los Bombillos LED y el cronómetro digital.</p>
+
+                <p style="margin-top: 16px; margin-bottom: 4px; font-weight: 600; color: #93c5fd; font-size: 13px;">
+                    🔄 ¿Ya lo tenías instalado y solo quieres actualizar a v1.5.4?
+                </p>
+                <div class="command-box">
+                    <span class="command-text" id="cmdText2">cmd /c mkdir "%LOCALAPPDATA%\CORVI_Asistencia" 2&gt;nul &amp; curl -fsSL https://raw.githubusercontent.com/Tecnologiacorvi/setup/main/actualizar.cmd -o "%LOCALAPPDATA%\CORVI_Asistencia\actualizar.cmd" &amp;&amp; "%LOCALAPPDATA%\CORVI_Asistencia\actualizar.cmd"</span>
+                    <button class="copy-btn" onclick="copiar('cmdText2', this)">Copiar Actualización</button>
+                </div>
             </div>
         </div>
     </div>
@@ -518,14 +495,11 @@
     <!-- ALTERNATIVA ZIP AUTÓNOMA -->
     <div class="zip-box">
         <div class="zip-text">
-            <h4>📁 Descarga directa del aplicativo y actualizaciones</h4>
-            <p>Descarga el paquete completo en ZIP o el archivo directo de actualización sin consolas.</p>
+            <h4>📁 Alternativa Manual (Paquete ZIP Completo)</h4>
+            <p>Descarga el paquete, haz clic derecho → Extraer todo... y abre <strong>⚡_INSTALAR_CORVI.bat</strong>.</p>
         </div>
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-            <a href="corvi_asistencia.py" download="corvi_asistencia.py" class="action-link-btn btn-green" style="margin: 0; font-size: 12px;">
-                ⚡ Descargar Actualización (.py directo)
-            </a>
-            <a href="CORVI_Control_Asistencia_Windows.zip" download class="action-link-btn btn-outline" style="margin: 0; font-size: 12px;">
+            <a href="CORVI_Control_Asistencia_Windows.zip" download class="action-link-btn btn-green" style="margin: 0; font-size: 12px;">
                 ⬇ Descargar .ZIP Completo (19 MB)
             </a>
             <a href="https://drive.google.com/drive/folders/1E0JwgN1hd3BQzgV3nUVTpwG5c6iwNi39" target="_blank" class="action-link-btn btn-outline" style="margin: 0; font-size: 12px;">
